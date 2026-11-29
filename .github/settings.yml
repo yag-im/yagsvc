@@ -1,0 +1,5 @@
+_extends: .github:settings.yml
+
+repository:
+  name: yagsvc
+  description: "yag platform macro-service: accounts, ports, apps, sessions and jukebox cluster management."

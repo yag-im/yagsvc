@@ -1,0 +1,66 @@
+{
+  "name": "yagsvc",
+  "build": {
+    "dockerfile": "Dockerfile"
+  },
+  "features": {
+    // Debian 13 (trixie) has no moby-* packages, so install upstream Docker CE
+    // (moby=false). The CLI targets the host daemon via the auto-mounted socket.
+    "ghcr.io/devcontainers/features/docker-outside-of-docker:1": {
+      "moby": false
+    }
+  },
+  // runs on the host before the container is created: --env-file below requires secrets.env to exist
+  "initializeCommand": "test -f secrets.env || cp secrets.env.example secrets.env",
+  "runArgs": [
+    "--name=yag-yagsvc",
+    "--add-host=sqldb.yag.dc:host-gateway",
+    "--add-host=host.docker.internal:host-gateway",
+    // jukebox/appstor nodes of the local cluster (cluster.nodes hostnames)
+    "--add-host=jukebox0-us-west-1:host-gateway",
+    "--add-host=appstor0-us-west-1:host-gateway",
+    "--env-file=${localWorkspaceFolder}/.env",
+    "--env-file=${localWorkspaceFolder}/secrets.env",
+    "-p",
+    "8090:8080"
+  ],
+  "forwardPorts": [
+    8090
+  ],
+  "mounts": [
+    {
+      "source": "${localEnv:HOME}${localEnv:USERPROFILE}/.ssh",
+      "target": "/home/vscode/.ssh",
+      "type": "bind"
+    },
+    // AWS profiles used to publish ports' media assets to the CDN (APP_PORTS_AWS_PROFILE)
+    {
+      "source": "${localEnv:HOME}${localEnv:USERPROFILE}/.aws",
+      "target": "/home/vscode/.aws",
+      "type": "bind"
+    },
+    // ports data: media/ (covers, screenshots), apps/ and clones/ (APP_PORTS_DATA_MEDIA_DIR, APP_DATA_DIR)
+    {
+      "source": "${localEnv:HOME}${localEnv:USERPROFILE}/yag/data/ports",
+      "target": "/mnt/data",
+      "type": "bind"
+    }
+  ],
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "remoteUser": "vscode",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "charliermarsh.ruff",
+        "humao.rest-client",
+        "ms-python.python",
+        "ms-python.vscode-pylance",
+        "ms-azuretools.vscode-docker",
+        "tamasfe.even-better-toml"
+      ],
+      "settings": {
+        "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python"
+      }
+    }
+  }
+}

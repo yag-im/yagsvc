@@ -1,0 +1,34 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+*.egg
+.eggs/
+.venv/
+venv/
+dist/
+build/
+
+# Test / coverage / tooling caches
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+.ruff_cache/
+.pyright/
+.mypy_cache/
+
+# Secrets (copy secrets.env.example to secrets.env). .env holds only non-secret local defaults.
+secrets.env
+secrets/
+
+# VS Code config is provisioned locally from the .devcontainer/vscode templates;
+# extensions are declared in .devcontainer/devcontainer.json
+.vscode/
+
+# OS / editor noise
+.idea
+.DS_Store
+*.swp

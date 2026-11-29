@@ -1,0 +1,32 @@
+# VCS / CI
+.git
+.gitignore
+.github
+
+# Local environments and secrets
+.env
+secrets.env
+secrets.env.example
+.venv
+venv
+
+# Dev tooling / editor
+.devcontainer
+.vscode
+.pre-commit-config.yaml
+lint
+
+# Python caches / build artifacts
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+.pyright
+.mypy_cache
+.coverage
+htmlcov
+dist
+build
+
+# Not required in the runtime image
+tests

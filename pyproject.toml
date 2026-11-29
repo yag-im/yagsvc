@@ -1,0 +1,117 @@
+[build-system]
+requires = ["hatchling", "uv-dynamic-versioning"]
+build-backend = "hatchling.build"
+
+[project]
+name = "yagsvc"
+description = "yag platform service: accounts, ports, apps, sessions and jukebox cluster management."
+readme = "README.md"
+requires-python = ">=3.14,<4"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "yag-im platform team", email = "platform@yag.im" }]
+keywords = ["accounts", "apps", "sessions", "jukebox", "ports", "fastapi", "microservice"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dynamic = ["version"]
+
+dependencies = [
+    # web
+    "fastapi>=0.142.2,<0.143.0",
+    "fastapi-rfc9457[server]==0.2.4",
+    "uvicorn[standard]>=0.54.0,<0.55.0",
+    "pydantic>=2.13.5,<3",
+    "pydantic-settings>=2.6.0,<3",
+    # persistence
+    "sqlalchemy>=2.1.1,<3",
+    "psycopg[binary,pool]>=3.3.6,<4",
+    # observability
+    "opentelemetry-api>=1.45.1",
+    "opentelemetry-distro>=0.48b0",
+    "opentelemetry-exporter-otlp>=1.27.0",
+    "opentelemetry-instrumentation-botocore>=0.48b0",
+    "opentelemetry-instrumentation-fastapi>=0.48b0",
+    "opentelemetry-instrumentation-psycopg>=0.48b0",
+    "opentelemetry-instrumentation-requests>=0.48b0",
+    "opentelemetry-instrumentation-sqlalchemy>=0.48b0",
+    "opentelemetry-instrumentation-urllib3>=0.48b0",
+    # domain: ports
+    "boto3>=1.35.19,<2",
+    "pyyaml>=6.0.2,<7",
+    "requests>=2.32.4,<3",
+    "urllib3>=2,<3",
+    # domain: jukebox cluster
+    "dateparser>=1.2.0,<2",
+    "docker>=7.2.0,<8",
+    "fabric>=3.2.2,<4",
+    "openstacksdk>=4.0,<5",
+    "ovh>=1.2.0,<2",
+    # domain: apps
+    "python-dateutil>=2.9.0,<3",
+]
+
+[project.urls]
+Homepage = "https://github.com/yag-im/yagsvc"
+Repository = "https://github.com/yag-im/yagsvc"
+
+[project.scripts]
+yagsvc = "yagsvc.__main__:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    # required by starlette's TestClient
+    "httpx2>=2.13.1,<3",
+    "ruff>=0.16.9",
+    "pyright[nodejs]>=1.1.414",
+    "pre-commit>=4.0.0",
+    "pip-audit>=2.7.0",
+    "types-dateparser",
+    "types-requests",
+]
+
+[tool.hatch.version]
+source = "uv-dynamic-versioning"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/yagsvc"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src", "README.md", "LICENSE"]
+
+[tool.uv-dynamic-versioning]
+vcs = "git"
+style = "semver"
+fallback-version = "0.0.0"
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    # rebuild the project when sources change, even without a new commit (e.g. local docker builds)
+    { file = "src/**/*.py" },
+    { git = { commit = true, tags = true } },
+]
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+addopts = "-ra -q --strict-markers --strict-config"
+testpaths = ["tests"]
+markers = [
+    "integration: tests requiring a running sqldb (see tests/integration/conftest.py)",
+    "unit: tests without external dependencies",
+]
+
+[tool.semantic_release]
+tag_format = "v{version}"
+allow_zero_version = true
+major_on_zero = true
+
+[tool.semantic_release.branches.main]
+match = "main"
+prerelease = false

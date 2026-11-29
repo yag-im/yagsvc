@@ -1,0 +1,285 @@
+# yagsvc API requests (VS Code REST Client). Inside the devcontainer the service listens on :8080,
+# from the host use :8090.
+@host = http://localhost:8080
+
+# API doc
+GET {{host}}/openapi.json
+###
+
+GET {{host}}/readyz
+###
+
+# account
+
+GET {{host}}/users/0
+###
+
+PUT {{host}}/users/0
+Content-Type: application/json
+
+{
+  "email": "robert@acme.im",
+  "name": "RA",
+  "tz": "UTC",
+  "apps_lib": {
+    "favorite_games": []
+  },
+  "dob": "1970-01-01",
+  "is_active": true
+}
+###
+
+PATCH {{host}}/users/0
+Content-Type: application/json
+
+{
+  "name": "Ada, Countess of Lovelace"
+}
+###
+
+
+# jukebox: connectivity with the jukebox cluster nodes' docker daemons
+
+GET http://host.docker.internal:12375/v1.45/images/json
+###
+
+GET http://host.docker.internal:12376/v1.45/images/json
+###
+
+GET http://host.docker.internal:2375/v1.45/info
+###
+
+# jukebox
+
+GET {{host}}/jukebox/cluster/state
+###
+
+GET {{host}}/jukebox/cluster/status
+###
+
+POST {{host}}/jukebox/cluster/pull_image
+content-type: application/json
+
+{
+    "repository": "ghcr.io/yag-im/jukebox/x11_gpu-nvidia_wine",
+    "tag": "10.0"
+}
+###
+
+POST {{host}}/jukebox/containers/run
+content-type: application/json
+
+{
+    "app_descr": {
+        "slug": "the-pink-panther-hokus-pokus-pink",
+        "release_uuid": "780a21c5-5635-4a6d-aece-c9267b4ac8ff",
+        "platform": "win"
+    },
+    "reqs": {
+        "app": {
+            "midi": false,
+            "screen_height": 480,
+            "screen_width": 640
+        },
+        "container": {
+            "runner": {
+                "name": "scummvm",
+                "ver": "2.9.0",
+                "window_system": "x11"
+            },
+            "video_enc": "cpu"
+        },
+        "hw": {
+            "gpu": "intel-uhd-p620",
+            "memory": 1048576000,
+            "memory_shared": null,
+            "nanocpus": 1000000000
+        }
+    },
+    "user_id": 50000,
+    "preferred_dcs": ["us-west-1", "us-east-1"],
+    "ws_conn": {
+        "consumer_id": "e5277990-6cad-407f-bd78-646eb909a3c2",
+        "id": "ws-conn-id-dev"
+    }
+}
+###
+
+POST {{host}}/jukebox/nodes/1c26ab02-dcdc-4bdb-ab51-d87cb26010c7/containers/4c660e5ea7640f6385632cbef87ba018961559644ad3d87781c863b72dbc41f0/pause
+###
+
+POST {{host}}/jukebox/nodes/1c26ab02-dcdc-4bdb-ab51-d87cb26010c7/containers/1d474612f3b00e8a77fa1e3cff271f307867a47e85ea2a2a9f04775fcdc6c62b/resume
+content-type: application/json
+
+{
+    "ws_conn": {
+        "consumer_id": "93567cfe-62bc-479f-84c7-331c6dd20bdf",
+        "id": "ws-conn-id-dev"
+    }
+}
+###
+
+POST {{host}}/jukebox/nodes/3KXM:A6UU:LLYL:UYPH:ZWH2:AJ37:G5UL:2UZC:653T:BFLZ:R5OD:DOSR/containers/fafd7a263229dca419e68dd4cd84ad4655a3ca96547aa58299afee07226ef8c4/stop
+###
+
+GET {{host}}/jukebox/ovh/cluster/nodes
+###
+
+POST {{host}}/jukebox/ovh/cluster/nodes/create
+content-type: application/json
+
+{
+    "flavor": "l4-90",
+    "image": "debian13-jukebox-gpu-nvidia",
+    "name": "jukebox0-us-east-1-dev",
+    "region": "us-east-1"
+}
+###
+
+POST {{host}}/jukebox/ovh/cluster/nodes/d9b19dce-1dd0-47d7-97a2-c5a7749b3717/delete
+###
+
+
+# app
+
+POST {{host}}/apps/run
+content-type: application/json
+
+{
+    "app_release_uuid": "421ba7f4-97ad-4c5d-8fbc-e176513516ba",
+    "user_id": 0,
+    "preferred_dcs": null,
+    "ws_conn": {
+        "id": "test-ws-conn-id",
+        "consumer_id": "test-ws-consumer-id"
+    }
+}
+###
+
+POST {{host}}/apps/pause
+content-type: application/json
+
+{
+    "container": {
+        "node_id": "3KXM:A6UU:LLYL:UYPH:ZWH2:AJ37:G5UL:2UZC:653T:BFLZ:R5OD:DOSR",
+        "id": "5baa233e317a0704d86a3133ae91b1a0566830476020912468efd09694eac2a9"
+    }
+}
+###
+
+POST {{host}}/apps/resume
+content-type: application/json
+
+{
+    "container": {
+        "node_id": "3KXM:A6UU:LLYL:UYPH:ZWH2:AJ37:G5UL:2UZC:653T:BFLZ:R5OD:DOSR",
+        "id": "5baa233e317a0704d86a3133ae91b1a0566830476020912468efd09694eac2a9"
+    },
+    "ws_conn": {
+        "id": "test-ws-conn-id",
+        "consumer_id": "test-ws-consumer-id"
+    }
+}
+###
+
+POST {{host}}/apps/stop
+content-type: application/json
+
+{
+    "container": {
+        "node_id": "3KXM:A6UU:LLYL:UYPH:ZWH2:AJ37:G5UL:2UZC:653T:BFLZ:R5OD:DOSR",
+        "id": "5baa233e317a0704d86a3133ae91b1a0566830476020912468efd09694eac2a9"
+    }
+}
+###
+
+GET {{host}}/apps/201
+###
+
+POST {{host}}/apps/search/acl
+content-type: application/json
+
+{
+    "app_name": "har"
+}
+###
+
+POST {{host}}/apps/search
+content-type: application/json
+
+{
+    "app_name": "broken",
+    "offset": 0,
+    "limit": 10
+}
+###
+
+
+# session
+
+# create a new session
+POST {{host}}/sessions/create
+content-type: application/json
+
+{
+    "app_release_uuid": "421ba7f4-97ad-4c5d-8fbc-e176513516ba",
+    "user_id": 0,
+    "preferred_dcs": null,
+    "ws_conn": {"id": "sample-ws-conn-id", "consumer_id": "sample-ws-conn-consumer-id"}
+}
+###
+
+# get session
+GET {{host}}/sessions/35667032-69ff-483d-a5bd-d0fadcf3b574
+###
+
+# get user sessions
+GET {{host}}/sessions/users/0/sessions
+###
+
+# start (or resume) session
+POST {{host}}/sessions/e2ad8ca1-01d8-473f-a981-9e72ee73c95d/start
+content-type: application/json
+
+{
+    "ws_conn": {
+        "id": "sample-ws-conn-id",
+        "consumer_id": "sample-ws-conn-consumer-id",
+        "producer_id": "sample-ws-conn-producer-id"
+    }
+}
+###
+
+# pause session
+POST {{host}}/sessions/1239114c-61c4-489f-83d2-52d15a5ea1cc/pause
+###
+
+# close (and remove) session
+POST {{host}}/sessions/973c7b38-ba48-4208-8106-9d8b05a456c0/close
+###
+
+# get consumer sessions
+GET {{host}}/sessions/consumers/sample-ws-conn-consumer-id/sessions
+###
+
+# get producer sessions
+GET {{host}}/sessions/producers/sample-ws-conn-producer-id/sessions
+###
+
+# get all sessions
+GET {{host}}/sessions
+###
+
+# get sessions for node
+GET {{host}}/sessions?node_id=sample-node-id
+###
+
+# submit webrtc stats
+# https://developer.mozilla.org/en-US/docs/Web/API/RTCStatsReport
+POST {{host}}/sessions/69b9a334-e590-4c03-a17d-993aa33213b8/stats
+content-type: application/json
+
+{
+    "stats": "{\"candidate_pair\": {\"currentRoundTripTime\": 0.222},\"inbound_rtp\": {\"framesPerSecond\": 59,    \"nackCount\": 2,    \"packetsLost\": 567},\"remote_inbound_rtp\": {    \"packetsLost\": 567,    \"round_trip_time\": 0.222,    \"roundTripTimeMeasurements\": 1}\n    }"
+}
+###

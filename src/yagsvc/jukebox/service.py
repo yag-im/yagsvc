@@ -1,0 +1,392 @@
+"""Jukebox containers lifecycle: placement on cluster nodes, run, pause, resume and stop."""
+
+import asyncio
+import logging
+import random
+import shutil
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+
+from docker.types import DeviceRequest, Mount
+from fabric import Connection
+from invoke.exceptions import UnexpectedExit
+from sqlalchemy.orm import Session
+
+from yagsvc.core.config import get_settings
+from yagsvc.core.decorators import log_input_output
+from yagsvc.errors import require_setting
+from yagsvc.jukebox.cluster import get_jukebox_node, get_jukebox_nodes
+from yagsvc.jukebox.container import ContainerRunSpecs
+from yagsvc.jukebox.errors import AppCloneFailed, ClusterOutOfResources, NodeNotFound, docker_errors
+from yagsvc.jukebox.node import Node
+from yagsvc.jukebox.schemas.cluster import ClusterUsageResponseDTO, PullContainerImageRequestDTO
+from yagsvc.jukebox.schemas.container import (
+    GPU_MODELS_SORTED_BY_PERFORMANCE,
+    GPU_VENDOR_BY_MODEL,
+    VIDEO_ENC_BY_GPU_VENDOR,
+    AppPlatform,
+    DcRegion,
+    GpuModel,
+    ResumeContainerRequestDTO,
+    RunContainerRequestDTO,
+    RunContainerResponseDTO,
+    VideoEnc,
+    WindowSystem,
+)
+
+NUM_CORES_PER_CONTAINER = 1
+
+DOSBOX_DOS_LOADING_DURATION = 2
+DOSBOX_WIN_LOADING_DURATION = 5
+QEMU_LOADING_DURATION = 5
+SCUMMVM_LOADING_DURATION = 0
+WINE_LOADING_DURATION = 0
+RETROARCH_PHILIPS_CD_I_LOADING_DURATION = 12
+RETROARCH_ZXS_LOADING_DURATION = 0
+RETROARCH_GENESIS_SLASH_MEGA_DRIVE_LOADING_DURATION = 0
+RETROARCH_AMIGA_LOADING_DURATION = 0
+RETROARCH_TRS_80_LOADING_DURATION = 22
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class NodeRequirements:
+    """Requirements for selecting a node."""
+
+    # TODO: add cpu and memory requirements?
+    gpu: GpuModel | None
+
+
+def _get_node(db: Session, node_id: str) -> Node:
+    node: Node | None = get_jukebox_node(db, node_id)
+    if not node:
+        raise NodeNotFound(node_id=node_id)
+    return node
+
+
+@log_input_output
+def stop_container(db: Session, node_id: str, container_id: str) -> None:
+    node = _get_node(db, node_id)
+    with docker_errors():
+        node.stop_container(container_id)
+
+
+@log_input_output
+def pause_container(db: Session, node_id: str, container_id: str) -> None:
+    node = _get_node(db, node_id)
+    with docker_errors():
+        node.pause_container(container_id)
+
+
+@log_input_output
+def resume_container(db: Session, node_id: str, container_id: str, req: ResumeContainerRequestDTO) -> None:
+    """TODO: restarting streamd is required cos stream often hangs on a resume() call. Restart works only in X11,
+    Wayland requires some work around pipewire (update restart_streamd.sh script for wayland)
+    """
+    jukebox_container_user = get_settings().jukebox_container_user
+    jukebox_container_restart_streamd_script_path = f"/home/{jukebox_container_user}/restart_streamd.sh"
+    node = _get_node(db, node_id)
+    cmd = f"{jukebox_container_restart_streamd_script_path} {req.ws_conn.id} {req.ws_conn.consumer_id}"
+    with docker_errors():
+        node.resume_container(container_id)
+        node.exec_run_container(container_id, cmd, user=jukebox_container_user)
+
+
+@log_input_output
+def pick_best_node(db: Session, region: DcRegion, reqs: NodeRequirements) -> Node | None:
+    """Picks the oldest node in the cluster (by creation date) with matching resources (so newer nodes remain unused and
+    are removed on autoscale). Dedicated nodes are preferred as they are oldest nodes in any cluster.
+
+    Args:
+        region:
+            The preferred region for node selection.
+            Caller (appsvc) ensures it's always the DC with the best latency for a given customer
+        reqs:
+            Set of requirements for a node.
+
+    Returns:
+        Best matching node or None if we're out of resources in selected region :(.
+        Hopefully new nodes will be added soon by autoscaler.
+    """
+
+    nodes = get_jukebox_nodes(db, region=region, init_containers_from_sessions=True)
+    sorted_nodes = sorted(
+        nodes,
+        key=lambda n: n.created_ts,
+    )
+    for node in sorted_nodes:
+        if not node.free_cores():
+            continue
+        if reqs.gpu is not None:
+            min_perf = GPU_MODELS_SORTED_BY_PERFORMANCE.index(reqs.gpu)
+            if not any(
+                gpu in GPU_MODELS_SORTED_BY_PERFORMANCE and GPU_MODELS_SORTED_BY_PERFORMANCE.index(gpu) >= min_perf
+                for gpu in node.hw_specs.gpus
+            ):
+                continue
+        return node
+    return None
+
+
+def _get_clone_subpath(run_specs: RunContainerRequestDTO) -> str:
+    return f"{run_specs.user_id}/{run_specs.app_descr.slug}/{run_specs.app_descr.get_app_path_release_uuid()}"
+
+
+@log_input_output
+def clone_app(run_specs: RunContainerRequestDTO, region: DcRegion, shard_id: int) -> None:
+    """Creates an app clone (when needed) in a given DC region.
+    Changed parts (game saves) should be synced asynchronously later (TODO?)
+
+    Server-side NFS copy is slow for folders:
+    https://lore.kernel.org/linux-nfs/CAAboi9s9=h-ULoTJ4kcTi3S297RWou0JfBz5nTQP90pVpA37bA@mail.gmail.com/
+
+    Therefore using a "true" server-side copy (through the ssh tunnel).
+    """
+    settings = get_settings()
+    if settings.environment == "local":
+        # pure local host setup (for local dev mode only)
+        src_path: Path = (
+            settings.data_dir / "apps" / run_specs.app_descr.slug / run_specs.app_descr.get_app_path_release_uuid()
+        )
+        dst_path: Path = (
+            settings.data_dir
+            / "clones"
+            / str(run_specs.user_id)
+            / run_specs.app_descr.slug
+            / run_specs.app_descr.get_app_path_release_uuid()
+        )
+        if not dst_path.exists():
+            shutil.copytree(src_path, dst_path, symlinks=True)
+        return
+    appstor_user = require_setting(settings.appstor_user, "APP_APPSTOR_USER")
+    appstor_instance = f"appstor{shard_id}-{region.value}"
+    cmd = f"/opt/yag/appstor/clone_app.sh {run_specs.user_id} {run_specs.app_descr.slug} \
+        {run_specs.app_descr.get_app_path_release_uuid()}"
+    try:
+        with Connection(
+            host=appstor_instance,
+            user=appstor_user,
+            port=22,
+            connect_kwargs={"key_filename": str(settings.appstor_ssh_key_path)},
+        ) as conn:
+            clone_res = conn.run(
+                cmd,
+                hide=True,
+            )
+        log.info("clone_app result: %s", clone_res)
+    except UnexpectedExit as e:
+        raise AppCloneFailed(
+            detail=f"command: {e.result.command}, return_code: {e.result.return_code}, "
+            f"stdout: {e.result.stdout}, stderr: {e.result.stderr}"
+        ) from e
+
+
+def _show_pointer(runner_name: str) -> bool:
+    return runner_name == "wine"
+
+
+def get_runner_loading_duration(run_specs: RunContainerRequestDTO) -> int:
+    runner_name = run_specs.reqs.container.runner.name
+    platform = run_specs.app_descr.platform
+    if runner_name == "scummvm":
+        return SCUMMVM_LOADING_DURATION
+    elif runner_name == "wine":
+        return WINE_LOADING_DURATION
+    elif runner_name == "qemu":
+        return QEMU_LOADING_DURATION
+    elif runner_name in {"dosbox", "dosbox-staging", "dosbox-x"}:
+        if platform == "dos":
+            return DOSBOX_DOS_LOADING_DURATION
+        elif platform == "win":
+            return DOSBOX_WIN_LOADING_DURATION
+    elif runner_name == "retroarch":
+        if platform == AppPlatform.PHILIPS_CD_I:
+            return RETROARCH_PHILIPS_CD_I_LOADING_DURATION
+        elif platform == AppPlatform.ZX_SPECTRUM:
+            return RETROARCH_ZXS_LOADING_DURATION
+        elif platform == AppPlatform.SEGA_GENESIS:
+            return RETROARCH_GENESIS_SLASH_MEGA_DRIVE_LOADING_DURATION
+        elif platform == AppPlatform.AMIGA:
+            return RETROARCH_AMIGA_LOADING_DURATION
+        elif platform == AppPlatform.TRS80:
+            return RETROARCH_TRS_80_LOADING_DURATION
+    return get_settings().jukebox_container_streamd_loading_duration
+
+
+@log_input_output
+def run_container(db: Session, run_specs: RunContainerRequestDTO) -> RunContainerResponseDTO:
+    """Spins up a new container in the cluster.
+
+    Returns:
+        Running container descriptor.
+    Raises:
+        ClusterOutOfResources: when no node with free resources is available in the preferred region
+        AppCloneFailed: when the app couldn't be cloned into the user's appstor space
+        DockerApiFailed: when container run failed
+    """
+    settings = get_settings()
+    fps = settings.fps
+    signaler_host = settings.signaler_host
+    signaler_uri = settings.signaler_uri
+    stun_uri = settings.stun_uri
+    jukebox_container_app_path = settings.jukebox_container_app_dir
+    jukebox_container_env_gst_debug = settings.jukebox_container_env_gst_debug
+    jukebox_container_streamd_loading_duration = get_runner_loading_duration(run_specs) + (
+        run_specs.reqs.app.loading_duration or 0
+    )
+    jukebox_container_streamd_max_inactivity_duration = settings.jukebox_container_streamd_max_inactivity_duration
+    jukebox_docker_repo_prefix = settings.jukebox_docker_repo_prefix  # e.g. ghcr.io/yag-im/jukebox
+
+    def _gen_container_name(run_specs: RunContainerRequestDTO) -> str:
+        rnd = str(uuid.uuid4())[:8]
+        return f"jukebox_{run_specs.user_id}_{run_specs.app_descr.slug}_{rnd}"
+
+    node = pick_best_node(
+        db,
+        region=run_specs.preferred_dcs[0],
+        reqs=NodeRequirements(gpu=run_specs.reqs.hw.gpu),
+    )
+    if not node:
+        raise ClusterOutOfResources()
+    # choosing a random free core to reduce races
+    # running docker container without a cpu affinity significantly degrades performance even of a single running app
+    # TODO: investigate why using more than 1 core slows down the app;
+    # e.g. in Syberia 1, sound becomes choppy when using more than 1 core.
+    free_cores = node.free_cores()
+    # reserve core 0 for admin access in US_WEST_1 region
+    if (
+        settings.reserve_admin_cpu_core
+        and node.region == DcRegion.US_WEST_1
+        and run_specs.user_id != 0
+        and 0 in free_cores
+    ):
+        free_cores.remove(0)
+    cpu_cores = random.sample(list(free_cores), k=NUM_CORES_PER_CONTAINER)
+    cap_add = []
+    devices = [
+        "/dev/snd/seq:/dev/snd/seq:rwm",
+    ]
+    device_requests = None
+    # TODO: gpu devices should be in sync with gpu requirements, and e.g. WLR_RENDER_DRM_DEVICE
+
+    video_enc = VIDEO_ENC_BY_GPU_VENDOR.get(GPU_VENDOR_BY_MODEL[node.hw_specs.gpus[0]], VideoEnc.CPU)  # TODO: gpus[0]?
+    if video_enc == VideoEnc.GPU_INTEL:
+        gpu_card_id = settings.gpu_card_id
+        gpu_render_device_id = settings.gpu_render_device_id
+        devices.append(f"/dev/dri/card{gpu_card_id}:/dev/dri/card{gpu_card_id}:rwm")
+        devices.append(f"/dev/dri/renderD{gpu_render_device_id}:/dev/dri/renderD{gpu_render_device_id}:rwm")
+    elif video_enc == VideoEnc.GPU_NVIDIA:
+        device_requests = [DeviceRequest(count=-1, capabilities=[["gpu"]])]
+
+    if run_specs.reqs.container.runner.name == "qemu":
+        devices.append("/dev/kvm:/dev/kvm")
+        cap_add.append("SYS_ADMIN")
+
+    if run_specs.reqs.container.runner.window_system == WindowSystem.X11:
+        # TODO: can't use a simpler formula (e.g. 10+len(node.containers)) cos it may end up with duplicate displays
+        # as our local state is not in sync with a real cluster state
+        # :10, :11 etc, they shouldn't intersect!
+        env_display = f":{random.randint(100, 50000)}"  # noqa: S311
+        env_show_pointer = _show_pointer(run_specs.reqs.container.runner.name)
+    else:
+        env_display = None
+        env_show_pointer = None
+
+    # TODO: determine the user and region, instead of hardcoding to 0
+    clone_app(run_specs, region=node.region, shard_id=0)
+
+    image_name_with_tag = run_specs.reqs.container.image_name_with_tag(video_enc)
+    docker_image_tag = f"{jukebox_docker_repo_prefix}/{image_name_with_tag}"
+    env_vars = {
+        "DISPLAY": env_display,
+        "SHOW_POINTER": env_show_pointer,
+        "COLOR_BITS": run_specs.reqs.app.color_bits,
+        "FPS": fps,
+        "LOADING_DURATION": jukebox_container_streamd_loading_duration,
+        "MAX_INACTIVITY_DURATION": jukebox_container_streamd_max_inactivity_duration,
+        "RUN_MIDI_SYNTH": "true" if run_specs.reqs.app.midi else "false",
+        "SCREEN_HEIGHT": run_specs.reqs.app.screen_height,
+        "SCREEN_WIDTH": run_specs.reqs.app.screen_width,
+        "SIGNALER_HOST": signaler_host,
+        "SIGNALER_URI": signaler_uri,
+        "STUN_URI": stun_uri,
+        "WS_CONN_ID": run_specs.ws_conn.id,
+        "WS_CONSUMER_ID": run_specs.ws_conn.consumer_id,
+        "GST_DEBUG": jukebox_container_env_gst_debug,
+    }
+    privileged = False
+    if video_enc == VideoEnc.GPU_NVIDIA:
+        env_vars["NVIDIA_DRIVER_CAPABILITIES"] = "all"
+        # TODO: investigate if we can run nvidia-container-runtime without privileged mode,
+        # it was possible in Debian 11, but not in 12
+        privileged = True
+    with docker_errors():
+        run_container_res = node.run_container(
+            run_specs=ContainerRunSpecs(
+                attrs=ContainerRunSpecs.Attrs(
+                    cpuset_cpus=cpu_cores,
+                    image_tag=docker_image_tag,
+                    memory_limit=run_specs.reqs.hw.memory,
+                    memory_shared=run_specs.reqs.hw.memory_shared,
+                    name=_gen_container_name(run_specs),
+                    nanocpus_limit=run_specs.reqs.hw.nanocpus,
+                ),
+                env_vars=ContainerRunSpecs.EnvVars(**env_vars),  # type: ignore[arg-type]
+                labels=ContainerRunSpecs.Labels(
+                    app_slug=str(run_specs.app_descr.slug),
+                    app_release_uuid=str(run_specs.app_descr.release_uuid),
+                    user_id=str(run_specs.user_id),
+                ),
+            ),
+            devices=devices,
+            device_requests=device_requests,
+            mounts=[
+                Mount(
+                    type="volume",
+                    target=jukebox_container_app_path,
+                    source="appstor0-vol",  # TODO: use a correct volume based on the appstor index (mapped to user)
+                    # typeshed's Mount stub lacks subpath (added in docker 7.1)
+                    subpath=str(_get_clone_subpath(run_specs)),  # pyright: ignore[reportCallIssue]
+                    read_only=False,
+                )
+            ],
+            privileged=privileged,
+            cap_add=cap_add,
+        )
+    return RunContainerResponseDTO.model_validate(run_container_res)
+
+
+def cluster_status(db: Session) -> ClusterUsageResponseDTO:
+    """Returns cluster usage per region as a ratio of used cores to total cores."""
+    nodes = get_jukebox_nodes(db, init_containers_from_sessions=True)
+    region_cpus: dict[str, int] = {}
+    region_used: dict[str, int] = {}
+    for node in nodes:
+        region_cpus[node.region.value] = region_cpus.get(node.region.value, 0) + node.hw_specs.cpus
+        region_used[node.region.value] = region_used.get(node.region.value, 0) + len(node.containers)
+    regions = [
+        ClusterUsageResponseDTO.RegionUsage(
+            region=region,
+            usage=region_used.get(region, 0) / cpus if cpus > 0 else 0.0,
+        )
+        for region, cpus in region_cpus.items()
+    ]
+    return ClusterUsageResponseDTO(regions=regions)
+
+
+async def pull_image(nodes: list[Node], image: PullContainerImageRequestDTO) -> None:
+    """Pull specified image onto every given cluster node.
+
+    Runs as a background task that outlives the originating request, so nodes are resolved by the caller.
+    """
+    log.debug("pulling image %s on %d node(s)", image, len(nodes))
+    try:
+        images = await asyncio.gather(*[asyncio.to_thread(n.pull_image, image.repository, image.tag) for n in nodes])
+        if len(images) != len(nodes):
+            log.error("image pull error, expected %d images, got: %d images.", len(nodes), len(images))
+    except Exception:
+        log.exception("image pull of %s failed", image)
+    else:
+        log.info("successfully pulled image: %s on all available nodes", image)

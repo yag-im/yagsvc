@@ -1,0 +1,63 @@
+target-version = "py314"
+line-length = 120
+src = ["src", "tests"]
+
+[lint]
+select = [
+    "A",     # flake8-builtins
+    "ANN",   # flake8-annotations
+    "ASYNC", # flake8-async
+    "B",     # flake8-bugbear
+    "C4",    # flake8-comprehensions
+    "DTZ",   # flake8-datetimez
+    "E",     # pycodestyle errors
+    "F",     # pyflakes
+    "I",     # isort
+    "N",     # pep8-naming
+    "PL",    # pylint
+    "RUF",   # ruff-specific
+    "S",     # flake8-bandit (security)
+    "SIM",   # flake8-simplify
+    "TID",   # flake8-tidy-imports
+    "UP",    # pyupgrade
+    "W",     # pycodestyle warnings
+]
+ignore = [
+    "ANN401",  # dynamically typed expressions (typing.Any) are allowed
+    "N818",    # RFC 9457 problem types are exceptions named after the problem, not "...Error"
+    "PLR0911", # too many return statements (domain decision tables)
+    "PLR0912", # too many branches (domain decision tables)
+    "PLR0913", # allow FastAPI dependency-injected handlers with several parameters
+    "PLR0915", # too many statements
+    "PLR0917", # too many positional arguments (see PLR0913)
+    "PLR2004", # magic value comparison
+]
+
+[lint.per-file-ignores]
+"tests/**" = [
+    "ANN",     # fixtures and tests need no annotations
+    "PLC0415", # imports inside tests are fine
+    "S101",    # asserts are expected in tests
+    "S105",    # test fixtures may use hardcoded credentials
+    "S106",    # test fixtures may use hardcoded credentials
+]
+"src/yagsvc/models/**" = [
+    "RUF012", # SQLAlchemy's __table_args__ is a special mutable class attribute
+]
+
+[lint.isort]
+known-first-party = ["yagsvc"]
+
+[lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[lint.flake8-bugbear]
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Header",
+]
+
+[format]
+docstring-code-format = true
