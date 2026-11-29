@@ -23,7 +23,7 @@ dynamic = ["version"]
 
 dependencies = [
     # web
-    "fastapi>=0.142.2,<0.143.0",
+    "fastapi>=0.142.2,<0.166.0",
     "fastapi-rfc9457[server]==0.2.4",
     "uvicorn[standard]>=0.54.0,<0.55.0",
     "pydantic>=2.13.5,<3",
