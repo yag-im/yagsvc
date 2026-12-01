@@ -5,9 +5,10 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from yagsvc.app.schemas import RunAppResponseDTO
-from yagsvc.jukebox.errors import DockerApiFailed
+from yagsvc.jukebox.errors import ClusterOutOfResources, DockerApiFailed
 from yagsvc.jukebox.schemas.container import DcRegion
 from yagsvc.models.sessions import SessionDAO
 from yagsvc.session import service
@@ -91,6 +92,41 @@ class TestService:
         update: UpdateSessionDC = repository.update_session.call_args.args[1]
         assert update.status == SessionStatus.PENDING
         assert update.ws_conn is not None and update.ws_conn.producer_id is None
+
+    def test_create_session_reruns_container_on_core_conflict(self, repository: MagicMock, app: MagicMock):
+        repository.get_user_sessions.return_value = []
+        repository.create_session.return_value = "s2"
+        repository.update_session.side_effect = [IntegrityError("upd", {}, Exception("dup core")), None]
+        app.run_app.side_effect = [
+            RunAppResponseDTO.model_validate(
+                {"container": {"id": c, "node_id": "n2", "region": "us-west-1", "cpuset_cpus": [core]}}
+            )
+            for c, core in (("c1", 1), ("c2", 2))
+        ]
+        db = MagicMock()
+
+        res = service.create_session(db, CreateSessionRequestDTO.model_validate(CREATE_REQ))
+
+        assert res.session_id == "s2"
+        db.rollback.assert_called_once()
+        assert app.stop_app.call_args.args[1].container.model_dump() == {"id": "c1", "node_id": "n2"}
+        update: UpdateSessionDC = repository.update_session.call_args.args[1]
+        assert update.container is not None and update.container.id == "c2"
+
+    def test_create_session_gives_up_after_repeated_core_conflicts(self, repository: MagicMock, app: MagicMock):
+        repository.get_user_sessions.return_value = []
+        repository.create_session.return_value = "s2"
+        repository.update_session.side_effect = IntegrityError("upd", {}, Exception("dup core"))
+        app.run_app.return_value = RunAppResponseDTO.model_validate(
+            {"container": {"id": "c1", "node_id": "n2", "region": "us-west-1", "cpuset_cpus": [1]}}
+        )
+        app.stop_app.side_effect = DockerApiFailed(detail="node is down")
+
+        with pytest.raises(ClusterOutOfResources):
+            service.create_session(MagicMock(), CreateSessionRequestDTO.model_validate(CREATE_REQ))
+
+        assert app.run_app.call_count == service.MAX_CPU_CORE_ALLOCATION_ATTEMPTS
+        assert app.stop_app.call_count == service.MAX_CPU_CORE_ALLOCATION_ATTEMPTS
 
     def test_close_session_survives_stop_failure(self, repository: MagicMock, app: MagicMock):
         repository.get_session.return_value = SessionDC.from_sessiondao(_session_dao(status="active"))

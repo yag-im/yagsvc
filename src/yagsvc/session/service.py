@@ -16,6 +16,7 @@ from yagsvc.app.schemas import (
     StopAppRequestDTO,
 )
 from yagsvc.core.decorators import log_input_output
+from yagsvc.jukebox.errors import ClusterOutOfResources
 from yagsvc.session import repository
 from yagsvc.session.errors import SessionConflict, SessionNotFound, SessionsQuotaExceeded
 from yagsvc.session.repository import UpdateSessionDC
@@ -31,6 +32,7 @@ log = logging.getLogger(__name__)
 
 # TODO: handle through the quotas service/table
 MAX_USER_SESSIONS = 1
+MAX_CPU_CORE_ALLOCATION_ATTEMPTS = 3
 
 
 @log_input_output
@@ -76,30 +78,50 @@ def create_session(db: Session, req: CreateSessionRequestDTO) -> CreateSessionRe
     # unique key); container params are set after a successful app run, producer_id is set later by start_session
     try:
         session_id = repository.create_session(db, req)
-        run_app_res = app.run_app(
-            db,
-            RunAppRequestDTO(
-                app_release_uuid=req.app_release_uuid,
-                user_id=req.user_id,
-                preferred_dcs=req.preferred_dcs,
-                ws_conn=AppWsConnDC(id=req.ws_conn.id, consumer_id=req.ws_conn.consumer_id),
-            ),
-        )
-        repository.update_session(
-            db,
-            UpdateSessionDC(
-                id=session_id,
-                container=SessionDC.Container(
-                    id=run_app_res.container.id,
-                    node_id=run_app_res.container.node_id,
-                    region=run_app_res.container.region,
-                    cpuset_cpus=run_app_res.container.cpuset_cpus,
-                ),
-            ),
-        )
     except IntegrityError as e:
         raise SessionsQuotaExceeded(user_id=req.user_id) from e
-    return CreateSessionResponseDTO(session_id=session_id)
+    run_app_req = RunAppRequestDTO(
+        app_release_uuid=req.app_release_uuid,
+        user_id=req.user_id,
+        preferred_dcs=req.preferred_dcs,
+        ws_conn=AppWsConnDC(id=req.ws_conn.id, consumer_id=req.ws_conn.consumer_id),
+    )
+    for attempt in range(1, MAX_CPU_CORE_ALLOCATION_ATTEMPTS + 1):
+        run_app_res = app.run_app(db, run_app_req)
+        container = SessionDC.Container(
+            id=run_app_res.container.id,
+            node_id=run_app_res.container.node_id,
+            region=run_app_res.container.region,
+            cpuset_cpus=run_app_res.container.cpuset_cpus,
+        )
+        try:
+            repository.update_session(db, UpdateSessionDC(id=session_id, container=container))
+        except IntegrityError:
+            # a concurrent session took the same node core first: the unique (node_id, core) index on
+            # sessions.container rejected ours, so drop this container and run the app again on another core
+            db.rollback()
+            log.warning(
+                "core %s on node %s is already taken, re-running container %s (attempt %d/%d)",
+                container.cpuset_cpus,
+                container.node_id,
+                container.id,
+                attempt,
+                MAX_CPU_CORE_ALLOCATION_ATTEMPTS,
+            )
+            _stop_container_quietly(db, container.id, container.node_id)
+            continue
+        return CreateSessionResponseDTO(session_id=session_id)
+    raise ClusterOutOfResources(
+        detail=f"failed to allocate a free cpu core after {MAX_CPU_CORE_ALLOCATION_ATTEMPTS} attempts"
+    )
+
+
+def _stop_container_quietly(db: Session, container_id: str, node_id: str) -> None:
+    try:
+        app.stop_app(db, StopAppRequestDTO(container=ContainerOpDescr(id=container_id, node_id=node_id)))
+    except Problem as e:
+        # e.g. node is unreachable; a surviving container is reaped by the jobs' orphaned containers sweep
+        log.warning("failed to stop container %s: %s", container_id, e)
 
 
 @log_input_output
