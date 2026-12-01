@@ -4,7 +4,7 @@ Every table is mapped exactly once, so domains that share a table (e.g. ``games.
 written by ``port`` and read by ``app``) use the same model.
 """
 
-from yagsvc.models.accounts import UserDAO
+from yagsvc.models.accounts import OAuthDAO, UserDAO
 from yagsvc.models.base import Base
 from yagsvc.models.cluster import NodeDAO
 from yagsvc.models.games import AppCompanyDAO, AppDAO, AppPlatformDAO, AppReleaseDAO
@@ -18,6 +18,7 @@ __all__ = [
     "AppReleaseDAO",
     "Base",
     "NodeDAO",
+    "OAuthDAO",
     "SessionDAO",
     "SessionsLogDAO",
     "UserDAO",

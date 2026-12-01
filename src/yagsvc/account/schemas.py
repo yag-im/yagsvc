@@ -3,7 +3,7 @@
 import datetime as dt
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class UserRead(BaseModel):
@@ -51,3 +51,15 @@ class UserPatch(BaseModel):
     apps_lib: dict[str, Any] | None = None
     dob: dt.date | None = None
     is_active: bool | None = None
+
+
+class OAuthSignIn(BaseModel):
+    """OAuth provider account to sign in with."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str = Field(max_length=50)
+    provider_user_id: str = Field(max_length=256)
+    token: dict[str, Any]
+    email: str | None = None
+    name: str | None = None

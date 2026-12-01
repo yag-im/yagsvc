@@ -1,4 +1,4 @@
-"""Unit tests for the account domain: user service with a stubbed repository, and the users API."""
+"""Unit tests for the account domain: user and OAuth services with stubbed repositories, and the users API."""
 
 import datetime as dt
 from typing import Any
@@ -8,9 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from yagsvc.account.errors import UserNotFound
-from yagsvc.account.schemas import UserPatch, UserUpdate
-from yagsvc.account.service import UserService
-from yagsvc.models.accounts import UserDAO
+from yagsvc.account.schemas import OAuthSignIn, UserPatch, UserUpdate
+from yagsvc.account.service import OAuthService, UserService
+from yagsvc.models.accounts import OAuthDAO, UserDAO
 
 
 class _StubUserRepository:
@@ -169,3 +169,112 @@ def test_patch_user_rejects_unknown_field(client: TestClient) -> None:
     assert response.status_code == 422
     assert response.headers["content-type"] == "application/problem+json"
     assert response.json()["errors"][0]["loc"] == ["body", "nickname"]
+
+
+class _StubOAuthRepository:
+    """In-memory links; ``race_link`` only becomes visible once a create attempt lost to it."""
+
+    def __init__(self, link: OAuthDAO | None = None, race_link: OAuthDAO | None = None) -> None:
+        self.link = link
+        self._race_link = race_link
+        self.created: list[OAuthDAO] = []
+        self.locked = False
+
+    def get(self, provider: str, provider_user_id: str, *, for_update: bool = False) -> OAuthDAO | None:
+        self.locked = self.locked or for_update
+        return self.link
+
+    def create_with_user(
+        self, provider: str, provider_user_id: str, token: dict[str, Any], user: UserDAO
+    ) -> OAuthDAO | None:
+        if self._race_link is not None:
+            self.link = self._race_link
+            return None
+        self.link = OAuthDAO(id=1, provider=provider, provider_user_id=provider_user_id, token=token)
+        self.bind_user(self.link, user)
+        self.created.append(self.link)
+        return self.link
+
+    def bind_user(self, link: OAuthDAO, user: UserDAO) -> None:
+        # what the database fills in on flush
+        user.id, user.tz, user.dob, user.is_active = 7, "UTC", dt.date(1970, 1, 1), True
+        link.user = user
+        link.user_id = user.id
+
+
+def _sign_in_payload() -> OAuthSignIn:
+    return OAuthSignIn(
+        provider="discord",
+        provider_user_id="1234",
+        token={"access_token": "secret"},
+        email="ada@yag.dc",
+        name="Ada Lovelace",
+    )
+
+
+def _link(user: UserDAO | None) -> OAuthDAO:
+    link = OAuthDAO(id=1, provider="discord", provider_user_id="1234", token={}, user=user)
+    link.user_id = user.id if user else None
+    return link
+
+
+def test_oauth_sign_in_new_account_creates_link_and_user() -> None:
+    repository = _StubOAuthRepository()
+
+    result = OAuthService(repository).sign_in(_sign_in_payload())  # type: ignore[arg-type]
+
+    assert len(repository.created) == 1
+    assert repository.created[0].token == {"access_token": "secret"}
+    assert result.id == 7
+    assert result.email == "ada@yag.dc"
+    assert result.name == "Ada Lovelace"
+
+
+def test_oauth_sign_in_existing_link_returns_its_user() -> None:
+    repository = _StubOAuthRepository(_link(_make_user()))
+
+    result = OAuthService(repository).sign_in(_sign_in_payload())  # type: ignore[arg-type]
+
+    assert result.id == 42
+    assert result.name == "Grace Hopper"
+    assert repository.created == []
+    assert repository.locked is False
+
+
+def test_oauth_sign_in_unbound_link_binds_new_user() -> None:
+    link = _link(None)
+    repository = _StubOAuthRepository(link)
+
+    result = OAuthService(repository).sign_in(_sign_in_payload())  # type: ignore[arg-type]
+
+    assert repository.locked is True
+    assert repository.created == []
+    assert link.user_id == result.id == 7
+    assert result.name == "Ada Lovelace"
+
+
+def test_oauth_sign_in_returns_inactive_user() -> None:
+    user = _make_user()
+    user.is_active = False
+
+    result = OAuthService(_StubOAuthRepository(_link(user))).sign_in(_sign_in_payload())  # type: ignore[arg-type]
+
+    assert result.id == 42
+    assert result.is_active is False
+
+
+def test_oauth_sign_in_lost_create_race_returns_winner_user() -> None:
+    repository = _StubOAuthRepository(race_link=_link(_make_user()))
+
+    result = OAuthService(repository).sign_in(_sign_in_payload())  # type: ignore[arg-type]
+
+    assert result.id == 42
+    assert repository.created == []
+
+
+def test_oauth_sign_in_missing_required_field_returns_422(client: TestClient) -> None:
+    response = client.post("/users/oauth/sign_in", json={"provider": "google", "token": {}})
+
+    assert response.status_code == 422
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["errors"][0]["loc"] == ["body", "provider_user_id"]

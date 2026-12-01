@@ -6,6 +6,8 @@ Each test executes inside a transaction that is rolled back on teardown to guara
 issued by the domain layer only release savepoints).
 """
 
+import datetime as dt
+import uuid
 from collections.abc import Iterator
 
 import pytest
@@ -18,7 +20,7 @@ from yagsvc.api.dependencies import get_db_session
 from yagsvc.core.config import Settings, get_settings
 from yagsvc.core.database import create_engine
 from yagsvc.main import create_app
-from yagsvc.models.accounts import UserDAO
+from yagsvc.models.accounts import OAuthDAO, UserDAO
 
 
 @pytest.fixture(scope="session")
@@ -77,3 +79,26 @@ def seeded_user(db_session: Session) -> UserDAO:
     db_session.add(user)
     db_session.flush()
     return user
+
+
+def _add_oauth_link(db_session: Session, user: UserDAO | None) -> OAuthDAO:
+    link = OAuthDAO(
+        provider="discord",
+        provider_user_id=f"test-{uuid.uuid4()}",
+        token={"access_token": "old"},
+        created_at=dt.datetime(2020, 1, 1, tzinfo=dt.UTC).replace(tzinfo=None),
+        user=user,
+    )
+    db_session.add(link)
+    db_session.flush()
+    return link
+
+
+@pytest.fixture
+def seeded_oauth_link(db_session: Session, seeded_user: UserDAO) -> OAuthDAO:
+    return _add_oauth_link(db_session, seeded_user)
+
+
+@pytest.fixture
+def unbound_oauth_link(db_session: Session) -> OAuthDAO:
+    return _add_oauth_link(db_session, None)

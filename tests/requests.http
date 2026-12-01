@@ -37,6 +37,21 @@ Content-Type: application/json
 }
 ###
 
+POST {{host}}/users/oauth/sign_in
+Content-Type: application/json
+
+{
+  "provider": "google",
+  "provider_user_id": "sample-provider-user-id",
+  "token": {
+    "access_token": "sample-access-token",
+    "expires_in": 3599
+  },
+  "email": "ada@yag.dc",
+  "name": "Ada Lovelace"
+}
+###
+
 
 # jukebox: connectivity with the jukebox cluster nodes' docker daemons
 
