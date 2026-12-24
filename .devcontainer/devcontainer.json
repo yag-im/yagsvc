@@ -44,6 +44,12 @@
       "source": "${localEnv:HOME}${localEnv:USERPROFILE}/yag/data/ports",
       "target": "/mnt/data",
       "type": "bind"
+    },
+    // shared OpenSpec store
+    {
+      "source": "${localWorkspaceFolder}/../specs",
+      "target": "/workspaces/specs",
+      "type": "bind"
     }
   ],
   "postCreateCommand": "bash .devcontainer/post-create.sh",

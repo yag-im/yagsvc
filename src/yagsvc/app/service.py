@@ -244,7 +244,11 @@ def run_app(db: Session, req: RunAppRequestDTO) -> RunAppResponseDTO:
     )
 
     # wine fix (removes transparent square around the cursor in many games):
-    if app_release.runner.name == "wine" and color_bits == 16:
+    if (
+        app_release.runner.name == "wine"
+        and color_bits == 16
+        and app_release.igdb.slug != "skippy-the-curse-of-the-temple-of-ock"
+    ):
         color_bits = 24
 
     run_container_req: RunContainerRequestDTO = RunContainerRequestDTO(

@@ -15,7 +15,11 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 export PATH="${HOME}/.local/bin:${PATH}"
 
-# 2. Copy the standard VS Code configuration into place if it is not already present.
+# 2. Install OpenSpec CLI and register the shared spec store.
+
+
+
+# 3. Copy the standard VS Code configuration into place if it is not already present.
 mkdir -p .vscode
 for config in settings.json launch.json; do
   if [[ ! -f ".vscode/${config}" ]]; then
@@ -24,7 +28,7 @@ for config in settings.json launch.json; do
   fi
 done
 
-# 3. Install dependencies and git hooks.
+# 4. Install dependencies and git hooks.
 make bootstrap
 
 echo "Devcontainer bootstrap complete."
